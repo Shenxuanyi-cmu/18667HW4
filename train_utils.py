@@ -233,51 +233,53 @@ def fl_train(server_model, clients, comm_rounds, lr, momentum, local_iters, test
     USE_LOCAL_DP  = False     # ← For Question 1C
 
     
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")   # <<< 新增
-    server_model = server_model.to(device)    
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    server_model = server_model.to(device)
 
     accuracies = []
-    init_accuracy = eval(server_model, testloader)
-    accuracies.append(init_accuracy)
+    init_acc = eval(server_model, testloader)
+    accuracies.append(init_acc)
 
-    for round in tqdm(range(comm_rounds)): 
+    for _ in tqdm(range(comm_rounds)):
         client_models = []
 
-        client_ids = list(range(len(clients)))
+        # ===== Local training =====
+        for client_data in clients:
+            cmodel = copy.deepcopy(server_model)
+            opt = torch.optim.SGD(cmodel.parameters(), lr=lr, momentum=momentum)
 
-        # Local client updates 
-        for _, client_id in enumerate(client_ids): 
-            client_model = copy.deepcopy(server_model)
-            client_data = clients[client_id]
-            client_optimizer = torch.optim.SGD(client_model.parameters(), lr=lr, momentum=momentum)
+            train(cmodel, client_data, opt, local_iters)
 
-            train(client_model, client_data, client_optimizer, local_iters)
+            # ===== Local DP (Problem 1c) =====
             if USE_LOCAL_DP and sigma > 0:
-                noise = gen_random_noise(client_model, sigma)
+                noise = gen_random_noise(cmodel, sigma)
+                noisy_state = cmodel.state_dict()
                 noise_state = noise.state_dict()
-                local_state = client_model.state_dict()
 
-                for k in local_state.keys():
-                    local_state[k] = local_state[k] + noise_state[k]
+                for k in noisy_state.keys():
+                    noisy_state[k].add_(noise_state[k])
 
-                client_model.load_state_dict(local_state)
-            client_models.append(client_model)
-        
-        # Server aggregation
+                cmodel.load_state_dict(noisy_state)
+
+            client_models.append(cmodel)
+
+        # ===== FedAvg =====
         agg_models(server_model, client_models)
+
+        # ===== Global DP (Problem 1b) =====
         if USE_GLOBAL_DP and sigma > 0:
             noise = gen_random_noise(server_model, sigma)
-            noise_state = noise.state_dict()
-            server_state = server_model.state_dict()
+            s_state = server_model.state_dict()
+            n_state = noise.state_dict()
 
-            for k in server_state.keys():
-                server_state[k] = server_state[k] + noise_state[k]
+            for k in s_state.keys():
+                s_state[k].add_(n_state[k])
 
-            server_model.load_state_dict(server_state)
+            server_model.load_state_dict(s_state)
 
-        accuracy = eval(server_model, testloader)
-        accuracies.append(accuracy)
-    
+        # Evaluation
+        accuracies.append(eval(server_model, testloader))
+
     return accuracies
 
 def fl_train_byzantine(server_model, clients, comm_rounds, lr, momentum, local_iters, testloader, num_adversaries): 
